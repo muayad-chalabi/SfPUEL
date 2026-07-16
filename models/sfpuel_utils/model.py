@@ -2,12 +2,22 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from pathlib import Path
+import sys
+path_root = Path(__file__).parents[2]
+sys.path.append(str(path_root))
+#print(sys.path)
+                
+
 from models.sdm_utils import transformer
 from models.sdm_utils.decompose_tensors import divide_tensor_spatial, merge_tensor_spatial
 import models.sdm_utils.model as sdm
 from . import convnext
 from . import utils as util
 from . import EfficientAttn as ea
+# import convnext
+# import utils as util
+# import EfficientAttn as ea
 
 class PredictionHead(nn.Module):
     def __init__(self, dim_input, dim_output):
@@ -231,3 +241,40 @@ class OutputHead(nn.Module):
         x_n = self.n_head(x)        
         x_m_prob = self.m_head(x)
         return x_n, x_m_prob
+
+
+if __name__ == "__main__":
+    model = FeatureExtractor(3, 5)
+    #from torchsummary import summary
+    #summary(model, [(3, 512, 512), (96, 128, 128)] ) # not working, missing arguments
+    #print(model) # too long
+
+    with torch.no_grad():
+        image = torch.randn(1, 3, 512, 512)
+        polar_features = torch.randn(1, 96, 128, 128)
+        feats = model.polfe(
+            [image, polar_features]
+     )
+
+
+    print(type(feats)) # <class 'tuple'>
+    print(len(feats)) # 4
+    for i,f in enumerate(feats):
+        print(i, f.shape) # 0 torch.Size([1, 96, 128, 128])
+                         # 1 torch.Size([1, 192, 64, 64])
+                         # 2 torch.Size([1, 384, 32, 32])
+                         # 3 torch.Size([1, 768, 16, 16])
+
+
+
+    fusion = model.polfe_fusion(
+        feats,
+        nImgArray=torch.tensor([1])
+    )
+
+    print(fusion.shape) # torch.Size([1, 256, 128, 128])
+
+    # import inspect
+    # #print(model.polfe_fusion)
+    # print(inspect.signature(model.polfe_fusion.forward))
+    # print(inspect.getsource(model.polfe_fusion.forward))
