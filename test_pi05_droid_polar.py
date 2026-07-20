@@ -6,7 +6,7 @@ from lerobot.policies.pi05 import PI05Policy
 from modeling_pi05_polar import PI05WithPolarization
 
 # Load policy
-model_id = "muacha/pi05_droid"
+model_id = "muacha/pi05_droid_polar"
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 policy = PI05WithPolarization.from_pretrained(model_id)

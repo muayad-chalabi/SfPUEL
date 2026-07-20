@@ -14,15 +14,16 @@ from lerobot.policies.pi05 import (  # noqa: E402
 from modeling_pi05_polar import PI05WithPolarization, PolFEM
 from lerobot.policies.factory import make_pre_post_processors
 
+
 rename_map = {
-    "observation.images.exterior_1_left": "observation.images.base_0_rgb",
-    "observation.images.wrist_left": "observation.images.left_wrist_0_rgb",
-    "observation.images.exterior_2_left": "observation.images.right_wrist_0_rgb", 
+    "observation.images.lucid_s0": "observation.images.base_0_rgb",
+    "observation.images.wrist_rect": "observation.images.left_wrist_0_rgb",
+    "observation.images.lucid_PA_colormap": "observation.images.virtual_polar", 
 }
 
 def get_test_batch(rename_map, preprocess):
     # Load dataset
-    dataset = LeRobotDataset("muacha/droid_1.0.1_v30", episodes=[0], video_backend="pyav")
+    dataset = LeRobotDataset("muacha/glass2", episodes=[0], video_backend="pyav",revision="main")
     episode_index = 0
 
     from_idx = dataset.meta.episodes["dataset_from_index"][episode_index]
@@ -42,67 +43,83 @@ def get_test_batch(rename_map, preprocess):
     batch = preprocess(batched_frame)
     return batch
 
-# Load policy
-model_id = "muacha/pi05_droid"
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+def test_model():
+    # Load policy
+    model_id = "muacha/pi05_droid"
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-policy = PI05WithPolarization.from_pretrained(model_id)
-policy = policy.to(dtype=torch.bfloat16)  
-policy = policy.to(device).eval()
-
-
-ckpt = torch.load("data/checkpoints/ckpt.pth", map_location="cpu")
-full_state_dict = ckpt["state_dict"]     # confirmed key name, per model_utils.load_checkpoint
-
-polfem = PolFEM(img_ch=4, stokes_ch=6, canonical_resolution=256)
-
-wanted_prefixes = ("feature_extractor.polfe.", "feature_extractor.polar_encoder.", "feature_extractor.polfe_fusion.")
-filtered = {k: v for k, v in full_state_dict.items() if k.startswith(wanted_prefixes)}
-
-#remove feature_extractor prefix
-filtered = {k.replace("feature_extractor.", ""):v for k, v in filtered.items()}
- 
-
-# for k, v in filtered.items():
-#     print(k)
-
-missing, unexpected = polfem.load_state_dict(filtered, strict=False)
-print("missing:", missing)       # expect empty
-print("unexpected:", unexpected) # expect empty -- if not, print full_state_dict.keys() and re-check prefixes
+    policy = PI05WithPolarization.from_pretrained(model_id)
+    policy = policy.to(dtype=torch.bfloat16)  
+    policy = policy.to(device).eval()
 
 
-if not missing and not unexpected:
-    policy.model.polfem.load_state_dict(polfem.state_dict())
-    print(hasattr(policy, "save_pretrained"))
-    if hasattr(policy, "save_pretrained"):
-        #policy.save_pretrained("data/checkpoints/pi05_droid_with_polarization")
-        pass
-    else:
-        print("Policy does not have save_pretrained method")
+    ckpt = torch.load("data/checkpoints/ckpt.pth", map_location="cpu")
+    full_state_dict = ckpt["state_dict"]     # confirmed key name, per model_utils.load_checkpoint
 
-for k in polfem.state_dict():
-    assert policy.model.polfem.state_dict()[k].shape == polfem.state_dict()[k].shape, k
+    polfem = PolFEM(img_ch=4, stokes_ch=6, canonical_resolution=256)
 
+    wanted_prefixes = ("feature_extractor.polfe.", "feature_extractor.polar_encoder.", "feature_extractor.polfe_fusion.")
+    filtered = {k: v for k, v in full_state_dict.items() if k.startswith(wanted_prefixes)}
 
-#
-preprocess, postprocess = make_pre_post_processors(
-    policy.config,
-    model_id,
-    preprocessor_overrides={"device_processor": {"device": str(device)}},
-)
+    #remove feature_extractor prefix
+    filtered = {k.replace("feature_extractor.", ""):v for k, v in filtered.items()}
+    
 
-batch = get_test_batch(rename_map, preprocess)
-with torch.inference_mode():
-    pred_action = policy.select_action(batch)
-assert torch.isfinite(pred_action).all()
+    # for k, v in filtered.items():
+    #     print(k)
+
+    missing, unexpected = polfem.load_state_dict(filtered, strict=False)
+    print("missing:", missing)       # expect empty
+    print("unexpected:", unexpected) # expect empty -- if not, print full_state_dict.keys() and re-check prefixes
 
 
-upload = input("Do you want to upload the model to Hugging Face? (y/n): ")
-if upload == "y":
-    from huggingface_hub import HfApi
-    api = HfApi()
-    api.create_repo("muacha/pi05_droid_polar", repo_type="model", exist_ok=True)
-    api.upload_folder(
-        folder_path="data/checkpoints/pi05_droid_with_polarization",
-    repo_id="muacha/pi05_droid_polar",
-)
+    if not missing and not unexpected:
+        policy.model.polfem.load_state_dict(polfem.state_dict())
+        print(hasattr(policy, "save_pretrained"))
+        if hasattr(policy, "save_pretrained"):
+            #policy.save_pretrained("data/checkpoints/pi05_droid_with_polarization")
+            pass
+        else:
+            print("Policy does not have save_pretrained method")
+
+    for k in polfem.state_dict():
+        assert policy.model.polfem.state_dict()[k].shape == polfem.state_dict()[k].shape, k
+
+
+    #
+    preprocess, postprocess = make_pre_post_processors(
+        policy.config,
+        model_id,
+        preprocessor_overrides={"device_processor": {"device": str(device)}},
+    )
+
+    batch = get_test_batch(rename_map, preprocess)
+    with torch.inference_mode():
+        with torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16):
+            pred_action = policy.select_action(batch)
+            pred_action = postprocess(pred_action)
+            print("Action prediction successful! Action shape:", pred_action.shape)
+    assert torch.isfinite(pred_action).all()
+    assert pred_action.shape[1] == 32
+
+    return policy
+
+if __name__ == "__main__":
+
+    policy = test_model()
+
+    save = input("Do you want to save the model? (y/n): ")
+    if save == "y":
+        policy.save_pretrained("data/checkpoints/pi05_droid_with_polarization")
+        print("Model saved successfully!")
+
+
+    upload = input("Do you want to upload the model to Hugging Face? (y/n): ")
+    if upload == "y":
+        from huggingface_hub import HfApi
+        api = HfApi()
+        api.create_repo("muacha/pi05_droid_polar", repo_type="model", exist_ok=True)
+        api.upload_folder(
+            folder_path="data/checkpoints/pi05_droid_with_polarization",
+        repo_id="muacha/pi05_droid_polar",
+    )

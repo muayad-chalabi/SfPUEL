@@ -36,11 +36,16 @@ class PolFEM(nn.Module):
 
         control = self.polar_encoder(stokes6)          # (B, 96, res/4, res/4) roughly
         polfe_feats = self.polfe([image_batch, control])   # tuple of 4 stage tensors
-        return self.polfe_fusion(polfe_feats, n_img_array)  # (B, 256, res/4, res/4)
+
+        feat = self.polfe_fusion(polfe_feats, n_img_array)   # (B*N, 256, H/4, W/4)
+        B = n_img_array.shape[0]
+        N = n_img_array[0].item()
+        feat = feat.reshape(B, N, *feat.shape[1:]).mean(dim=1)   # -> (B, 256, H/4, W/4)
+        return feat
 
 
 class PolarizationTokenizer(nn.Module):
-    def __init__(self, in_channels=256, embed_dim=1152, patch=4, grid=16):
+    def __init__(self, in_channels=256, embed_dim=2048, patch=4, grid=16):
         super().__init__()
         self.proj = nn.Conv2d(in_channels, embed_dim, kernel_size=patch, stride=patch)
         self.norm = nn.LayerNorm(embed_dim)
@@ -50,8 +55,8 @@ class PolarizationTokenizer(nn.Module):
         nn.init.trunc_normal_(self.modality_embed, std=0.02)
 
     def forward(self, polfem_features):          # (B, 256, 64, 64)
-        x = self.proj(polfem_features)            # (B, 1152, 16, 16)
-        x = x.flatten(2).transpose(1, 2)           # (B, 256, 1152)
+        x = self.proj(polfem_features)            # (B, 2048, 16, 16)
+        x = x.flatten(2).transpose(1, 2)           # (B, 256, 2048)
         x = self.norm(x)
         return x + self.pos_embed + self.modality_embed
 
@@ -137,9 +142,9 @@ def pa_to_pol_angles(pa_array, s0, eps=1e-8):
             pa_float = (pa_float + 0.5) / 2147483647.5
 
     # 3. Extract components from normalized float array
-    two_cos_psi = pa_float[:, 1:2, :, :]
-    two_sin_psi = pa_float[:, 2:3, :, :]
-    dolp = pa_float[:, 3:4, :, :]
+    two_cos_psi = pa_float[:, 0:1, :, :]
+    two_sin_psi = pa_float[:, 1:2, :, :]
+    dolp = pa_float[:, 2:3, :, :]
     
     # If DoLP was also mapped into [-1, 1] during quantization, shift it back to [0, 1]
     # Note: If your quantization pipeline keeps DoLP in [0, 1] or [0, 255], adjust accordingly.
@@ -174,7 +179,7 @@ class PI05PytorchWithPolarization(PI05Pytorch):
     def __init__(self, config, rtc_processor=None):
         super().__init__(config, rtc_processor)
         self.polfem = PolFEM(img_ch=4, stokes_ch=6, canonical_resolution=256)
-        self.polar_tokenizer = PolarizationTokenizer(in_channels=256, embed_dim=1152)  # match PaliGemma width
+        self.polar_tokenizer = PolarizationTokenizer(in_channels=256, embed_dim=2048)  # match PaliGemma width
         self._polar_inputs = None   # side-channel set just before each call
 
     def embed_prefix(self, images, img_masks, tokens, masks):
@@ -197,19 +202,13 @@ class PI05WithPolarization(PI05Policy):
 
     def predict_action_chunk(self, batch, **kwargs):
         if "observation.polar000" not in batch:
-            if "observation.virtual_polar" in batch and batch["observation.images.base_0_rgb"].shape[1] == 3:
-                pol000, pol045, pol090, pol135 = pa_to_pol_angles(batch["observation.virtual_polar"], batch["observation.images.base_0_rgb"])
+            if "observation.images.virtual_polar" in batch and batch["observation.images.base_0_rgb"].shape[1] == 3:
+                pol000, pol045, pol090, pol135 = pa_to_pol_angles(batch["observation.images.virtual_polar"], batch["observation.images.base_0_rgb"])
                 batch["observation.polar000"] = pol000
                 batch["observation.polar045"] = pol045
                 batch["observation.polar090"] = pol090
                 batch["observation.polar135"] = pol135
-            else:
-                print("No virtual polar data available")
-                print("polar000, polar045, polar090, polar135 are all 0")
-                batch["observation.polar000"] = torch.zeros_like(batch["observation.images.base_0_rgb"][:, :1])
-                batch["observation.polar045"] = torch.zeros_like(batch["observation.images.base_0_rgb"][:, :1])
-                batch["observation.polar090"] = torch.zeros_like(batch["observation.images.base_0_rgb"][:, :1])
-                batch["observation.polar135"] = torch.zeros_like(batch["observation.images.base_0_rgb"][:, :1])
+
 
         image_batch, stokes6, n_img_array = build_polfem_inputs(
             batch["observation.polar000"], batch["observation.polar045"],
